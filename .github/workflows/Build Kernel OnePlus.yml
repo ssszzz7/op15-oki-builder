@@ -1128,26 +1128,31 @@ jobs:
           import io, sys
           p = 'Baseband-guard/baseband_guard.c'
           s = io.open(p, encoding='utf-8').read()
-          if 'BBG_KSU_FIX' in s:
-              print('BBG 补丁已存在，跳过')
+          if 'BBG_DBG2' in s:
+              print('已打过补丁，跳过')
               sys.exit(0)
           s = s.replace('current_process_trusted()', 'bbg_trusted()')
           helper = '''
-          /* BBG_KSU_FIX: su/ksu/magisk 域一律按不可信处理，绕过 cred blob 标记 */
+          /* BBG_KSU_FIX: 用运行时 SELinux 域判定 su/ksu/magisk，不依赖 cred blob 打标 */
+          static u32 bbg_su_sid, bbg_ksu_sid, bbg_magisk_sid;
+          static int bbg_su_ok, bbg_ksu_ok, bbg_magisk_ok;
+          static void bbg_resolve_sids(void)
+          {
+              static bool done;
+              if (done) return;
+              done = true;
+              bbg_su_ok = (security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &bbg_su_sid) == 0);
+              bbg_ksu_ok = (security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &bbg_ksu_sid) == 0);
+              bbg_magisk_ok = (security_secctx_to_secid("u:r:magisk:s0", strlen("u:r:magisk:s0"), &bbg_magisk_sid) == 0);
+          }
           static bool bbg_root_domain(void)
           {
               u32 secid = 0;
-              static int su_sid = -2, ksu_sid = -2, magisk_sid = -2;
-              if (su_sid == -2 && security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &su_sid))
-                  su_sid = -1;
-              if (ksu_sid == -2 && security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &ksu_sid))
-                  ksu_sid = -1;
-              if (magisk_sid == -2 && security_secctx_to_secid("u:r:magisk:s0", strlen("u:r:magisk:s0"), &magisk_sid))
-                  magisk_sid = -1;
+              bbg_resolve_sids();
               security_cred_getsecid(current_cred(), &secid);
-              if (su_sid >= 0 && secid == (u32)su_sid) return true;
-              if (ksu_sid >= 0 && secid == (u32)ksu_sid) return true;
-              if (magisk_sid >= 0 && secid == (u32)magisk_sid) return true;
+              if (bbg_su_ok && secid == bbg_su_sid) return true;
+              if (bbg_ksu_ok && secid == bbg_ksu_sid) return true;
+              if (bbg_magisk_ok && secid == bbg_magisk_sid) return true;
               return false;
           }
           static inline bool bbg_trusted(void)
@@ -1156,15 +1161,22 @@ jobs:
           }
           '''
           s = s.replace('#include "blkdev_helper.h"', '#include "blkdev_helper.h"\n' + helper, 1)
-          old = '\tif (likely(!S_ISBLK(inode->i_mode))) return 0;'
-          if old not in s:
-              print('WARN: 未找到目标行')
-          s = s.replace(old, old + '\n\tpr_info_ratelimited("BBG_KSU_FIX: blk write mask=%d trusted=%d comm=%s\\n", mask, bbg_trusted(), current->comm);', 1)
+          anchor = 'static int bb_file_permission(struct file *file, int mask)\n{\n\tstruct inode *inode;\n'
+          dbg = ('\t{\n'
+                 '\t\tu32 _s = 0;\n'
+                 '\t\tbool _root = bbg_root_domain();\n'
+                 '\t\tsecurity_cred_getsecid(current_cred(), &_s);\n'
+                 '\t\tpr_info_ratelimited("BBG_DBG2 mask=%d trusted=%d root=%d sid=%u su=%u/%d ksu=%u/%d mg=%u/%d comm=%s\\n",\n'
+                 '\t\t\tmask, current_process_trusted(), _root, _s, bbg_su_sid, bbg_su_ok, bbg_ksu_sid, bbg_ksu_ok, bbg_magisk_sid, bbg_magisk_ok, current->comm);\n'
+                 '\t}\n')
+          if anchor not in s:
+              print('WARN: 函数锚点没找到')
+          s = s.replace(anchor, anchor + dbg, 1)
           io.open(p, 'w', encoding='utf-8').write(s)
-          print('BBG 补丁已应用，行数', len(s.splitlines()))
+          print('补丁已应用，行数', len(s.splitlines()))
           PY
           python3 /tmp/patch_bbg.py
-          grep -n "BBG_KSU_FIX" Baseband-guard/baseband_guard.c | head -5
+          grep -n "BBG_DBG2\|bbg_root_domain" Baseband-guard/baseband_guard.c | head -8
 
       # 配置信息，带*为附加项目，具有一定危险性和不确定性
       - name: Add Configuration Settings
