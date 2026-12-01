@@ -1125,58 +1125,68 @@ jobs:
         run: |
           cd kernel_workspace/kernel_platform/common
           cat > /tmp/patch_bbg.py <<'PY'
-          import io, sys
+          import io, re, sys
           p = 'Baseband-guard/baseband_guard.c'
           s = io.open(p, encoding='utf-8').read()
-          if 'BBG_DBG2' in s:
+          if 'BBG_KSU_V3' in s:
               print('已打过补丁，跳过')
               sys.exit(0)
-          s = s.replace('current_process_trusted()', 'bbg_trusted()')
-          helper = '''
-          /* BBG_KSU_FIX: 用运行时 SELinux 域判定 su/ksu/magisk，不依赖 cred blob 打标 */
-          static u32 bbg_su_sid, bbg_ksu_sid, bbg_magisk_sid;
-          static int bbg_su_ok, bbg_ksu_ok, bbg_magisk_ok;
-          static void bbg_resolve_sids(void)
+          s = s.replace('current_process_trusted()', '!bbg_untrusted()')
+          newfn = """static int bb_file_permission(struct file *file, int mask)
           {
-              static bool done;
-              if (done) return;
-              done = true;
-              bbg_su_ok = (security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &bbg_su_sid) == 0);
-              bbg_ksu_ok = (security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &bbg_ksu_sid) == 0);
-              bbg_magisk_ok = (security_secctx_to_secid("u:r:magisk:s0", strlen("u:r:magisk:s0"), &bbg_magisk_sid) == 0);
+              struct inode *inode;
+
+              if (!(mask & MAY_WRITE)) return 0;
+              if (!file) return 0;
+
+              inode = file_inode(file);
+              if (likely(!S_ISBLK(inode->i_mode))) return 0;
+
+              if (likely(!bbg_untrusted())) return 0;
+
+              if (allow_has(inode->i_rdev) || reverse_allow_match_and_cache(inode->i_rdev))
+                  return 0;
+
+              return deny("write to protected partition", file, inode, 0);
           }
+          """
+          pat = re.compile(r'static int bb_file_permission\(struct file \*file, int mask\)\n\{.*?\n\}\n', re.S)
+          s, n = pat.subn(newfn, s, count=1)
+          if n != 1:
+              print('WARN: 未替换 bb_file_permission，n=%d' % n)
+          helper = """
+          /* BBG_KSU_V3: 用 SELinux 上下文字符串判定 su/ksu/magisk 域 */
           static bool bbg_root_domain(void)
           {
               u32 secid = 0;
-              bbg_resolve_sids();
+              char *ctx = NULL;
+              u32 len = 0;
+              bool ret = false;
+
               security_cred_getsecid(current_cred(), &secid);
-              if (bbg_su_ok && secid == bbg_su_sid) return true;
-              if (bbg_ksu_ok && secid == bbg_ksu_sid) return true;
-              if (bbg_magisk_ok && secid == bbg_magisk_sid) return true;
-              return false;
+              if (!secid) return false;
+              if (security_secid_to_secctx(secid, &ctx, &len)) return false;
+              if (!ctx) return false;
+              if (!strncmp(ctx, "u:r:su:s0", 9) ||
+                  !strncmp(ctx, "u:r:ksu:s0", 10) ||
+                  !strncmp(ctx, "u:r:magisk:s0", 13))
+                  ret = true;
+              security_release_secctx(ctx, len);
+              return ret;
           }
-          static inline bool bbg_trusted(void)
+          static bool bbg_untrusted(void)
           {
-              return current_process_trusted() && !bbg_root_domain();
+              if (!current_process_trusted()) return true;
+              if (current_cred()->uid.val != 0) return false;
+              return bbg_root_domain();
           }
-          '''
+          """
           s = s.replace('#include "blkdev_helper.h"', '#include "blkdev_helper.h"\n' + helper, 1)
-          anchor = 'static int bb_file_permission(struct file *file, int mask)\n{\n\tstruct inode *inode;\n'
-          dbg = ('\t{\n'
-                 '\t\tu32 _s = 0;\n'
-                 '\t\tbool _root = bbg_root_domain();\n'
-                 '\t\tsecurity_cred_getsecid(current_cred(), &_s);\n'
-                 '\t\tpr_info_ratelimited("BBG_DBG2 mask=%d trusted=%d root=%d sid=%u su=%u/%d ksu=%u/%d mg=%u/%d comm=%s\\n",\n'
-                 '\t\t\tmask, current_process_trusted(), _root, _s, bbg_su_sid, bbg_su_ok, bbg_ksu_sid, bbg_ksu_ok, bbg_magisk_sid, bbg_magisk_ok, current->comm);\n'
-                 '\t}\n')
-          if anchor not in s:
-              print('WARN: 函数锚点没找到')
-          s = s.replace(anchor, anchor + dbg, 1)
           io.open(p, 'w', encoding='utf-8').write(s)
           print('补丁已应用，行数', len(s.splitlines()))
           PY
           python3 /tmp/patch_bbg.py
-          grep -n "BBG_DBG2\|bbg_root_domain" Baseband-guard/baseband_guard.c | head -8
+          grep -n "BBG_KSU_V3\|bbg_untrusted\|bbg_root_domain" Baseband-guard/baseband_guard.c | head -10
 
       # 配置信息，带*为附加项目，具有一定危险性和不确定性
       - name: Add Configuration Settings
