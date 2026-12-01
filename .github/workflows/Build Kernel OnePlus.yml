@@ -1120,6 +1120,51 @@ jobs:
           echo "正在启用内核级基带保护支持…"
           curl -LSs https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh | bash
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' ./security/Kconfig
+      - name: Fix BBG enforcement for KernelSU
+        if: ${{ github.event.inputs.LSM_BBG == 'true' }}
+        run: |
+          cd kernel_workspace/kernel_platform/common
+          cat > /tmp/patch_bbg.py <<'PY'
+          import io, sys
+          p = 'Baseband-guard/baseband_guard.c'
+          s = io.open(p, encoding='utf-8').read()
+          if 'BBG_KSU_FIX' in s:
+              print('BBG 补丁已存在，跳过')
+              sys.exit(0)
+          s = s.replace('current_process_trusted()', 'bbg_trusted()')
+          helper = '''
+          /* BBG_KSU_FIX: su/ksu/magisk 域一律按不可信处理，绕过 cred blob 标记 */
+          static bool bbg_root_domain(void)
+          {
+              u32 secid = 0;
+              static int su_sid = -2, ksu_sid = -2, magisk_sid = -2;
+              if (su_sid == -2 && security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &su_sid))
+                  su_sid = -1;
+              if (ksu_sid == -2 && security_secctx_to_secid("u:r:ksu:s0", strlen("u:r:ksu:s0"), &ksu_sid))
+                  ksu_sid = -1;
+              if (magisk_sid == -2 && security_secctx_to_secid("u:r:magisk:s0", strlen("u:r:magisk:s0"), &magisk_sid))
+                  magisk_sid = -1;
+              security_cred_getsecid(current_cred(), &secid);
+              if (su_sid >= 0 && secid == (u32)su_sid) return true;
+              if (ksu_sid >= 0 && secid == (u32)ksu_sid) return true;
+              if (magisk_sid >= 0 && secid == (u32)magisk_sid) return true;
+              return false;
+          }
+          static inline bool bbg_trusted(void)
+          {
+              return current_process_trusted() && !bbg_root_domain();
+          }
+          '''
+          s = s.replace('#include "blkdev_helper.h"', '#include "blkdev_helper.h"\n' + helper, 1)
+          old = '\tif (likely(!S_ISBLK(inode->i_mode))) return 0;'
+          if old not in s:
+              print('WARN: 未找到目标行')
+          s = s.replace(old, old + '\n\tpr_info_ratelimited("BBG_KSU_FIX: blk write mask=%d trusted=%d comm=%s\\n", mask, bbg_trusted(), current->comm);', 1)
+          io.open(p, 'w', encoding='utf-8').write(s)
+          print('BBG 补丁已应用，行数', len(s.splitlines()))
+          PY
+          python3 /tmp/patch_bbg.py
+          grep -n "BBG_KSU_FIX" Baseband-guard/baseband_guard.c | head -5
 
       # 配置信息，带*为附加项目，具有一定危险性和不确定性
       - name: Add Configuration Settings
