@@ -1345,13 +1345,13 @@ jobs:
           old = 'KSU_KERNEL_DIR := $(srctree)/$(src)'
           new = 'KSU_KERNEL_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))'
           if old not in s:
-              print('::error::没找到 KSU_KERNEL_DIR 定义')
-              sys.exit(1)
+              print('::warning::该分支没有 KSU_KERNEL_DIR 定义，跳过')
+              sys.exit(0)
           s = s.replace(old, new, 1)
           open(p, 'w', encoding='utf-8').write(s)
           print('已把 KSU_KERNEL_DIR 改为绝对路径')
           PY
-          grep -n 'KSU_KERNEL_DIR' "$F"
+          grep -n 'KSU_KERNEL_DIR' "$F" || true
 
       - name: Build Kernel FAST
         if: ${{ github.event.inputs.FAST_BUILD == 'true' }}
