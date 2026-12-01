@@ -83,6 +83,11 @@ on:
         description: "SukiSU Nova 版本，一般不用改（格式：管理器分支/内置分支/显示标识/提交哈希，提交留空=最新；内置分支支持 builtin / builtin-new）"
         required: false
         default: "main/builtin/OnePlus-OKI/"
+      KSU_OFF:
+        type: boolean
+        description: "仅用于定位：完全不编 KernelSU（排错用，正常保持 false）"
+        required: false
+        default: false
       KPM:
         type: choice
         description: "KernelPatch 补丁（KPM=SukiSU Nova 自带；KPN=另一种实现；N/A=不打）"
@@ -1163,6 +1168,9 @@ jobs:
 
           # SukiSU Nova配置
           set_config "CONFIG_KSU=y"
+          if [ "${{ github.event.inputs.KSU_OFF }}" = "true" ]; then
+            set_config "CONFIG_KSU=n"
+          fi
 
           # KPM配置
           if [ "${{ github.event.inputs.KPM }}" = "KPM" ] || [ "${{ github.event.inputs.KPM }}" = "N/A" ]; then
@@ -1353,7 +1361,21 @@ jobs:
           PY
           grep -n 'KSU_KERNEL_DIR' "$F" || true
 
-      - name: Build Kernel FAST
+      - name: Fix KSU dwarf for gendwarfksyms
+        run: |
+          set -euo pipefail
+          cd kernel_workspace/kernel_platform/common
+          F=drivers/kernelsu/Makefile
+          if [ ! -e "$F" ]; then
+            echo "::warning::$F 不存在，跳过"
+            exit 0
+          fi
+          if ! grep -q 'CFLAGS_ksu.o += -g$' "$F"; then
+            printf '\n# force DWARF for gendwarfksyms\nCFLAGS_ksu.o += -g\n' >> "$F"
+          fi
+          grep -n 'CFLAGS_ksu.o += -g' "$F"
+
+      - name: Build Kernel FAST'
         if: ${{ github.event.inputs.FAST_BUILD == 'true' }}
         id: fast_build
         run: |
