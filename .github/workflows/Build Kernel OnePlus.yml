@@ -1442,35 +1442,37 @@ jobs:
           fi
           grep -n 'CFLAGS_ksu.o += -g' "$F"
 
-      - name: Spoof verified boot state (伪回锁 bootconfig)
+      - name: Spoof verified boot state (伪回锁 bootconfig+cmdline)
         run: |
           cd kernel_workspace/kernel_platform/common
           cat > /tmp/patch_vb.py <<'PY'
           import io, sys
+
           p = 'fs/proc/bootconfig.c'
           s = io.open(p, encoding='utf-8').read()
           if 'OKI_VB_SPOOF_V1' in s:
-              print('bootconfig spoof already applied')
-              sys.exit(0)
-          a1 = 'saved_boot_config = kzalloc(len + 1, GFP_KERNEL);'
-          a2 = 'len = copy_xbc_key_value_list(saved_boot_config, len + 1);'
-          if a1 not in s or a2 not in s:
-              print('ANCHOR NOT FOUND, abort')
-              sys.exit(1)
-          s = s.replace(a1, 'saved_boot_config = kzalloc(len + 256, GFP_KERNEL);')
-          s = s.replace(a2, 'len = copy_xbc_key_value_list(saved_boot_config, len + 256);\n\t\tif (len >= 0)\n\t\t\tlen = oki_vb_spoof(saved_boot_config, len);')
-          a3 = 'static int __init proc_boot_config_init(void)'
-          if a3 not in s:
-              print('ANCHOR3 NOT FOUND, abort')
-              sys.exit(1)
-          s = s.replace(a3, 'static size_t oki_vb_spoof(char *buf, size_t len);\n\n' + a3)
-          func = r'''
+              print('bootconfig already applied')
+          else:
+              a1 = 'saved_boot_config = kzalloc(len + 1, GFP_KERNEL);'
+              a2 = 'len = copy_xbc_key_value_list(saved_boot_config, len + 1);'
+              if a1 not in s or a2 not in s:
+                  print('BOOTCONFIG ANCHOR NOT FOUND')
+                  sys.exit(1)
+              s = s.replace(a1, 'saved_boot_config = kzalloc(len + 256, GFP_KERNEL);')
+              s = s.replace(a2, 'len = copy_xbc_key_value_list(saved_boot_config, len + 256);\n\t\tif (len >= 0)\n\t\t\tlen = oki_vb_spoof(saved_boot_config, len);')
+              a3 = 'static int __init proc_boot_config_init(void)'
+              if a3 not in s:
+                  print('BOOTCONFIG ANCHOR3 NOT FOUND')
+                  sys.exit(1)
+              s = s.replace(a3, 'static size_t oki_vb_spoof(char *buf, size_t len);\n\n' + a3)
+              s += r'''
           /* OKI_VB_SPOOF_V1 */
           static void oki_vb_replace(char *buf, const char *key, const char *newval)
           {
               char *p = strstr(buf, key);
               char *q, *v, *e;
               size_t oldlen, newlen, rest;
+
               if (!p)
                   return;
               p += strlen(key);
@@ -1497,6 +1499,7 @@ jobs:
               char *p, *nl;
               const char *ins = "androidboot.flash.locked = \"1\"\n";
               size_t il = strlen(ins);
+
               oki_vb_replace(buf, "androidboot.verifiedbootstate", "green");
               oki_vb_replace(buf, "androidboot.vbmeta.device_state", "locked");
               oki_vb_replace(buf, "androidboot.flash.locked", "1");
@@ -1512,12 +1515,117 @@ jobs:
               return len;
           }
           '''
-          s = s + func
-          io.open(p, 'w', encoding='utf-8').write(s)
-          print('bootconfig spoof applied, size=%d' % len(s))
+              io.open(p, 'w', encoding='utf-8').write(s)
+              print('bootconfig spoof applied')
+
+          p = 'fs/proc/cmdline.c'
+          s = io.open(p, encoding='utf-8').read()
+          if 'OKI_VB_CMDLINE_V1' in s:
+              print('cmdline already applied')
+          else:
+              inc = '#include <linux/seq_file.h>'
+              if inc not in s:
+                  print('CMDLINE INCLUDE ANCHOR NOT FOUND')
+                  sys.exit(1)
+              s = s.replace(inc, inc + '\n#include <linux/string.h>', 1)
+              anchor = 'static int __init proc_cmdline_init(void)'
+              if anchor not in s:
+                  print('CMDLINE ANCHOR NOT FOUND')
+                  sys.exit(1)
+              funcs = r'''
+          /* OKI_VB_CMDLINE_V1 */
+          static int oki_cmd_has(char *buf, const char *key)
+          {
+              char *p = buf;
+              size_t kl = strlen(key);
+
+              while ((p = strstr(p, key)) != NULL) {
+                  if ((p == buf || p[-1] == ' ') && p[kl] == '=')
+                      return 1;
+                  p += kl;
+              }
+              return 0;
+          }
+
+          static void oki_cmd_set(char *buf, const char *key, const char *val)
+          {
+              char *p = buf;
+              size_t kl = strlen(key);
+
+              while ((p = strstr(p, key)) != NULL) {
+                  if ((p == buf || p[-1] == ' ') && p[kl] == '=') {
+                      char *v = p + kl + 1;
+                      size_t old = strcspn(v, " \n");
+                      size_t nl = strlen(val);
+
+                      if (nl <= old) {
+                          memcpy(v, val, nl);
+                          if (nl < old)
+                              memmove(v + nl, v + old, strlen(v + old) + 1);
+                      }
+                      return;
+                  }
+                  p += kl;
+              }
+          }
+
+          static void oki_cmd_add(char *buf, const char *key, const char *val)
+          {
+              char *p;
+              size_t len, kl, vl;
+
+              if (oki_cmd_has(buf, key))
+                  return;
+              len = strlen(buf);
+              while (len && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+                  len--;
+              kl = strlen(key);
+              vl = strlen(val);
+              if (len + kl + vl + 3 >= 4096)
+                  return;
+              p = buf + len;
+              *p++ = ' ';
+              memcpy(p, key, kl);
+              p += kl;
+              *p++ = '=';
+              memcpy(p, val, vl);
+              p += vl;
+              *p = '\0';
+          }
+
+          static size_t oki_cmdline_spoof(void)
+          {
+              char *b = saved_command_line;
+
+              oki_cmd_set(b, "androidboot.verifiedbootstate", "green");
+              oki_cmd_set(b, "oplusboot.verifiedbootstate", "green");
+              oki_cmd_set(b, "androidboot.flash.locked", "1");
+              oki_cmd_set(b, "androidboot.vbmeta.device_state", "locked");
+              oki_cmd_set(b, "androidboot.veritymode", "enforcing");
+              oki_cmd_set(b, "androidboot.warranty_bit", "0");
+              oki_cmd_add(b, "androidboot.verifiedbootstate", "green");
+              oki_cmd_add(b, "androidboot.flash.locked", "1");
+              oki_cmd_add(b, "androidboot.vbmeta.device_state", "locked");
+              oki_cmd_add(b, "androidboot.veritymode", "enforcing");
+              oki_cmd_add(b, "androidboot.warranty_bit", "0");
+              return strlen(b);
+          }
+
+          '''
+              s = s.replace(anchor, funcs + anchor, 1)
+              if 'saved_command_line_len' in s:
+                  s = s.replace('static int __init proc_cmdline_init(void)\n{',
+                                'static int __init proc_cmdline_init(void)\n{\n    saved_command_line_len = oki_cmdline_spoof();', 1)
+              else:
+                  s = s.replace('static int __init proc_cmdline_init(void)\n{',
+                                'static int __init proc_cmdline_init(void)\n{\n    oki_cmdline_spoof();', 1)
+              io.open(p, 'w', encoding='utf-8').write(s)
+              print('cmdline spoof applied')
           PY
           python3 /tmp/patch_vb.py
           grep -c OKI_VB_SPOOF_V1 fs/proc/bootconfig.c
+          grep -c OKI_VB_CMDLINE_V1 fs/proc/cmdline.c
+
       - name: Build Kernel FAST'
         if: ${{ github.event.inputs.FAST_BUILD == 'true' }}
         id: fast_build
