@@ -1459,6 +1459,11 @@ jobs:
               sys.exit(1)
           s = s.replace(a1, 'saved_boot_config = kzalloc(len + 256, GFP_KERNEL);')
           s = s.replace(a2, 'len = copy_xbc_key_value_list(saved_boot_config, len + 256);\n\t\tif (len >= 0)\n\t\t\tlen = oki_vb_spoof(saved_boot_config, len);')
+          a3 = 'static int __init proc_boot_config_init(void)'
+          if a3 not in s:
+              print('ANCHOR3 NOT FOUND, abort')
+              sys.exit(1)
+          s = s.replace(a3, 'static size_t oki_vb_spoof(char *buf, size_t len);\n\n' + a3)
           func = r'''
           /* OKI_VB_SPOOF_V1 */
           static void oki_vb_replace(char *buf, const char *key, const char *newval)
