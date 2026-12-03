@@ -1442,85 +1442,15 @@ jobs:
           fi
           grep -n 'CFLAGS_ksu.o += -g' "$F"
 
-      - name: Spoof verified boot state (伪回锁 bootconfig+cmdline)
+      - name: Spoof verified boot state (伪回锁 cmdline)
         run: |
           cd kernel_workspace/kernel_platform/common
           cat > /tmp/patch_vb.py <<'PY'
           import io, sys
 
-          p = 'fs/proc/bootconfig.c'
-          s = io.open(p, encoding='utf-8').read()
-          if 'OKI_VB_SPOOF_V1' in s:
-              print('bootconfig already applied')
-          else:
-              a1 = 'saved_boot_config = kzalloc(len + 1, GFP_KERNEL);'
-              a2 = 'len = copy_xbc_key_value_list(saved_boot_config, len + 1);'
-              if a1 not in s or a2 not in s:
-                  print('BOOTCONFIG ANCHOR NOT FOUND')
-                  sys.exit(1)
-              s = s.replace(a1, 'saved_boot_config = kzalloc(len + 256, GFP_KERNEL);')
-              s = s.replace(a2, 'len = copy_xbc_key_value_list(saved_boot_config, len + 256);\n\t\tif (len >= 0)\n\t\t\tlen = oki_vb_spoof(saved_boot_config, len);')
-              a3 = 'static int __init proc_boot_config_init(void)'
-              if a3 not in s:
-                  print('BOOTCONFIG ANCHOR3 NOT FOUND')
-                  sys.exit(1)
-              s = s.replace(a3, 'static size_t oki_vb_spoof(char *buf, size_t len);\n\n' + a3)
-              s += r'''
-          /* OKI_VB_SPOOF_V1 */
-          static void oki_vb_replace(char *buf, const char *key, const char *newval)
-          {
-              char *p = strstr(buf, key);
-              char *q, *v, *e;
-              size_t oldlen, newlen, rest;
-
-              if (!p)
-                  return;
-              p += strlen(key);
-              q = strchr(p, '"');
-              if (!q)
-                  return;
-              v = q + 1;
-              e = strchr(v, '"');
-              if (!e)
-                  return;
-              oldlen = e - v;
-              newlen = strlen(newval);
-              if (newlen > oldlen)
-                  return;
-              memmove(v, newval, newlen);
-              if (newlen != oldlen) {
-                  rest = strlen(e);
-                  memmove(v + newlen, v + oldlen, rest + 1);
-              }
-          }
-
-          static size_t oki_vb_spoof(char *buf, size_t len)
-          {
-              char *p, *nl;
-              const char *ins = "androidboot.flash.locked = \"1\"\n";
-              size_t il = strlen(ins);
-
-              oki_vb_replace(buf, "androidboot.verifiedbootstate", "green");
-              oki_vb_replace(buf, "androidboot.vbmeta.device_state", "locked");
-              oki_vb_replace(buf, "androidboot.flash.locked", "1");
-              if (!strstr(buf, "androidboot.flash.locked")) {
-                  p = strstr(buf, "androidboot.verifiedbootstate");
-                  nl = p ? strchr(p, '\n') : NULL;
-                  if (nl) {
-                      memmove(nl + 1 + il, nl + 1, strlen(nl + 1) + 1);
-                      memcpy(nl + 1, ins, il);
-                      len += il;
-                  }
-              }
-              return len;
-          }
-          '''
-              io.open(p, 'w', encoding='utf-8').write(s)
-              print('bootconfig spoof applied')
-
           p = 'fs/proc/cmdline.c'
           s = io.open(p, encoding='utf-8').read()
-          if 'OKI_VB_CMDLINE_V2' in s:
+          if 'OKI_VB_CMDLINE_V3' in s:
               print('cmdline already applied')
           else:
               inc = '#include <linux/seq_file.h>'
@@ -1534,7 +1464,7 @@ jobs:
                   print('CMDLINE ANCHOR NOT FOUND')
                   sys.exit(1)
               funcs = r'''
-          /* OKI_VB_CMDLINE_V2 */
+          /* OKI_VB_CMDLINE_V3 */
           static char *oki_cmdline;
           static size_t oki_cmd_cap;
 
@@ -1637,8 +1567,7 @@ jobs:
               print('cmdline spoof applied')
           PY
           python3 /tmp/patch_vb.py
-          grep -c OKI_VB_SPOOF_V1 fs/proc/bootconfig.c
-          grep -c OKI_VB_CMDLINE_V2 fs/proc/cmdline.c
+          grep -c OKI_VB_CMDLINE_V3 fs/proc/cmdline.c
 
       - name: Build Kernel FAST'
         if: ${{ github.event.inputs.FAST_BUILD == 'true' }}
