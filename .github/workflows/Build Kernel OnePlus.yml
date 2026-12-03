@@ -1529,7 +1529,7 @@ jobs:
                   sys.exit(1)
               s = s.replace(inc, inc + '\n#include <linux/string.h>\n#include <linux/slab.h>', 1)
               has_len = 'saved_command_line_len' in s
-              anchor = 'static int __init proc_cmdline_init(void)'
+              anchor = 'static int cmdline_proc_show(struct seq_file *m, void *v)'
               if anchor not in s:
                   print('CMDLINE ANCHOR NOT FOUND')
                   sys.exit(1)
