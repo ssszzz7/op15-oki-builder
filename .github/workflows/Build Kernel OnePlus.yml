@@ -1520,20 +1520,24 @@ jobs:
 
           p = 'fs/proc/cmdline.c'
           s = io.open(p, encoding='utf-8').read()
-          if 'OKI_VB_CMDLINE_V1' in s:
+          if 'OKI_VB_CMDLINE_V2' in s:
               print('cmdline already applied')
           else:
               inc = '#include <linux/seq_file.h>'
               if inc not in s:
                   print('CMDLINE INCLUDE ANCHOR NOT FOUND')
                   sys.exit(1)
-              s = s.replace(inc, inc + '\n#include <linux/string.h>', 1)
+              s = s.replace(inc, inc + '\n#include <linux/string.h>\n#include <linux/slab.h>', 1)
+              has_len = 'saved_command_line_len' in s
               anchor = 'static int __init proc_cmdline_init(void)'
               if anchor not in s:
                   print('CMDLINE ANCHOR NOT FOUND')
                   sys.exit(1)
               funcs = r'''
-          /* OKI_VB_CMDLINE_V1 */
+          /* OKI_VB_CMDLINE_V2 */
+          static char *oki_cmdline;
+          static size_t oki_cmd_cap;
+
           static int oki_cmd_has(char *buf, const char *key)
           {
               char *p = buf;
@@ -1581,7 +1585,7 @@ jobs:
                   len--;
               kl = strlen(key);
               vl = strlen(val);
-              if (len + kl + vl + 3 >= 4096)
+              if (len + kl + vl + 3 >= oki_cmd_cap)
                   return;
               p = buf + len;
               *p++ = ' ';
@@ -1593,10 +1597,19 @@ jobs:
               *p = '\0';
           }
 
-          static size_t oki_cmdline_spoof(void)
+          static void oki_cmdline_build(void)
           {
-              char *b = saved_command_line;
+              char *b;
+              size_t len;
 
+              if (oki_cmdline)
+                  return;
+              len = strlen(saved_command_line);
+              oki_cmd_cap = len + 512;
+              b = kzalloc(oki_cmd_cap, GFP_KERNEL);
+              if (!b)
+                  return;
+              memcpy(b, saved_command_line, len + 1);
               oki_cmd_set(b, "androidboot.verifiedbootstate", "green");
               oki_cmd_set(b, "oplusboot.verifiedbootstate", "green");
               oki_cmd_set(b, "androidboot.flash.locked", "1");
@@ -1608,23 +1621,24 @@ jobs:
               oki_cmd_add(b, "androidboot.vbmeta.device_state", "locked");
               oki_cmd_add(b, "androidboot.veritymode", "enforcing");
               oki_cmd_add(b, "androidboot.warranty_bit", "0");
-              return strlen(b);
+              oki_cmdline = b;
           }
 
           '''
               s = s.replace(anchor, funcs + anchor, 1)
-              if 'saved_command_line_len' in s:
-                  s = s.replace('static int __init proc_cmdline_init(void)\n{',
-                                'static int __init proc_cmdline_init(void)\n{\n    saved_command_line_len = oki_cmdline_spoof();', 1)
-              else:
-                  s = s.replace('static int __init proc_cmdline_init(void)\n{',
-                                'static int __init proc_cmdline_init(void)\n{\n    oki_cmdline_spoof();', 1)
+              s = s.replace('static int __init proc_cmdline_init(void)\n{',
+                            'static int __init proc_cmdline_init(void)\n{\n    oki_cmdline_build();', 1)
+              s = s.replace('seq_puts(m, saved_command_line);',
+                            'seq_puts(m, oki_cmdline ? oki_cmdline : saved_command_line);', 1)
+              if has_len:
+                  s = s.replace('pde->size = saved_command_line_len + 1;',
+                                'pde->size = oki_cmdline ? strlen(oki_cmdline) + 1 : saved_command_line_len + 1;', 1)
               io.open(p, 'w', encoding='utf-8').write(s)
               print('cmdline spoof applied')
           PY
           python3 /tmp/patch_vb.py
           grep -c OKI_VB_SPOOF_V1 fs/proc/bootconfig.c
-          grep -c OKI_VB_CMDLINE_V1 fs/proc/cmdline.c
+          grep -c OKI_VB_CMDLINE_V2 fs/proc/cmdline.c
 
       - name: Build Kernel FAST'
         if: ${{ github.event.inputs.FAST_BUILD == 'true' }}
